@@ -1,0 +1,12 @@
+{
+  "name": "dev-notes-server",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1"
+  },
+  "description": "A simple MCP server that saves, lists, and reads developer notes as markdown files."
+}

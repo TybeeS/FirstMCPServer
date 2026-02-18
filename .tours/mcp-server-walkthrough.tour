@@ -1,0 +1,97 @@
+{
+  "$schema": "https://aka.ms/codetour-schema",
+  "title": "MCP Server Walkthrough",
+  "description": "A step-by-step tour of how the Dev Notes MCP server works — from imports and initialization, through tool registration, to file I/O and stdio communication.",
+  "steps": [
+    {
+      "file": "index.js",
+      "line": 7,
+      "title": "1. Node.js Imports",
+      "description": "We start with three Node.js built-in modules:\n\n- **fs/promises** — Async file system API for reading, writing, and listing files\n- **path** — Joins directory segments safely across platforms (handles `/` vs `\\`)\n- **os** — Provides `os.homedir()` so we can resolve `~` to the actual home directory path\n\nThese are all we need from Node.js itself — the rest comes from the MCP SDK."
+    },
+    {
+      "file": "index.js",
+      "line": 14,
+      "title": "2. MCP SDK Imports",
+      "description": "Two classes from the `@modelcontextprotocol/sdk` package:\n\n- **McpServer** — The core server class. You create an instance, register tools on it, then connect it to a transport.\n- **StdioServerTransport** — The communication layer. Claude Code launches this server as a child process and sends/receives JSON-RPC messages over **stdin/stdout**.\n\nThink of `McpServer` as the brain and `StdioServerTransport` as the mouth and ears."
+    },
+    {
+      "file": "index.js",
+      "line": 21,
+      "title": "3. Zod for Parameter Schemas",
+      "description": "**Zod** is a schema validation library. The MCP SDK uses it to define what parameters each tool accepts.\n\nYou don't need to install it separately — it ships as a dependency of `@modelcontextprotocol/sdk`.\n\nWhen Claude calls a tool, the SDK automatically validates the incoming parameters against the Zod schema before your handler runs. If validation fails, the SDK returns an error to Claude without ever calling your code."
+    },
+    {
+      "file": "index.js",
+      "line": 28,
+      "title": "4. Notes Directory Configuration",
+      "description": "`NOTES_DIR` is the single source of truth for where notes live on disk.\n\n`path.join(os.homedir(), 'dev-notes')` produces a platform-appropriate path like:\n- Linux/Mac: `/home/username/dev-notes`\n- Windows: `C:\\Users\\username\\dev-notes`\n\nAll three tools reference this constant, so changing it here changes it everywhere."
+    },
+    {
+      "file": "index.js",
+      "line": 38,
+      "title": "5. The Slugify Helper — Why We Need It",
+      "description": "**Why slugify at all?** Filenames have rules that human-readable titles don't follow:\n\n- Spaces break command-line tools (`cat Project Ideas.md` fails without quotes)\n- Special characters like `?`, `*`, `:` are illegal in filenames on Windows\n- Mixed casing causes confusion (`Ideas.md` vs `ideas.md` are the same file on Windows but different on Linux)\n- Leading/trailing dots or spaces cause hidden-file issues\n\nSlugifying solves all of this by converting any title to a predictable, safe format:\n\n`\"My Project Ideas!\"` → `\"my-project-ideas\"`\n`\"  Bug Fix #42  \"` → `\"bug-fix-42\"`\n`\"API / Server Notes\"` → `\"api-server-notes\"`\n\nThe three transformations:\n1. **toLowerCase()** — Normalizes casing so \"Ideas\" and \"ideas\" produce the same slug\n2. **replace(/[^a-z0-9]+/g, '-')** — Replaces any run of non-alphanumeric characters (spaces, punctuation, symbols) with a single hyphen\n3. **replace(/^-+|-+$/g, '')** — Strips leading/trailing hyphens that would result from titles starting or ending with special characters\n\n**Critical design choice:** Both `save_note` and `read_note` use this same function. That's what makes lookup work — `save_note` with title `\"Project Ideas\"` creates `project-ideas.md`, and `read_note` with the same title finds it because it produces the same slug."
+    },
+    {
+      "file": "index.js",
+      "line": 49,
+      "title": "6. Ensuring the Directory Exists",
+      "description": "`ensureNotesDir()` calls `fs.mkdir` with `{ recursive: true }` — this works like `mkdir -p`:\n\n- If `~/dev-notes/` already exists → does nothing, no error\n- If it doesn't exist → creates it\n\nThis is called at the start of every tool handler, so the user never has to manually create the directory."
+    },
+    {
+      "file": "index.js",
+      "line": 57,
+      "title": "7. Creating the Server Instance",
+      "description": "This is where the MCP server is born. We pass:\n\n- **name** — A unique identifier (`\"dev-notes\"`). Claude Code uses this to distinguish between multiple MCP servers.\n- **version** — Reported during the initial handshake when Claude Code connects.\n\nThe server doesn't do anything yet — it's just an empty shell. We need to register tools on it (next steps) and then connect a transport (final step)."
+    },
+    {
+      "file": "index.js",
+      "line": 66,
+      "title": "8. Registering save_note — The Pattern",
+      "description": "Every tool is registered with `server.tool()`, which takes **four arguments**:\n\n```\nserver.tool(name, description, parameterSchema, handler)\n```\n\n1. **name** (`\"save_note\"`) — The tool name Claude sees and calls\n2. **description** — Natural language that helps Claude decide *when* to use this tool\n3. **parameterSchema** — A Zod object defining the inputs\n4. **handler** — An async function that does the actual work\n\nThis same pattern repeats for all three tools."
+    },
+    {
+      "file": "index.js",
+      "line": 69,
+      "title": "9. save_note — Parameter Schema Deep Dive",
+      "description": "The parameter schema defines exactly what Claude must provide when calling this tool. Let's break down each parameter:\n\n**`title: z.string().describe(\"The title of the note (used as filename)\")`**\n- `z.string()` — Tells the SDK this must be a string (not a number, boolean, etc.). If Claude sends anything else, the SDK rejects it before your handler runs.\n- `.describe(...)` — Adds a human-readable description that Claude reads to understand the parameter's purpose. This is how Claude knows to pass a note title here, not random text.\n- The title serves double duty: it's both the **human-readable name** and (after slugifying) the **filename on disk**.\n\n**`content: z.string().describe(\"The markdown content to save in the note file\")`**\n- Also a required string — the actual body of the note.\n- The description says \"markdown content\", which hints to Claude that it can use markdown formatting.\n\n**Why `.describe()` matters:** Without descriptions, Claude only sees parameter names (`title`, `content`). With descriptions, Claude understands the *intent* — e.g., that the title becomes a filename, so it should be short and descriptive rather than a full sentence.\n\n**What about optional parameters?** You could use `z.string().optional()` to make a parameter optional, but both of ours are required — a note without a title or content wouldn't make sense."
+    },
+    {
+      "file": "index.js",
+      "line": 76,
+      "title": "10. save_note — Writing to Disk Step by Step",
+      "description": "The handler receives `{ title, content }` — already validated by Zod — and writes a file in four steps:\n\n**Step 1: `await ensureNotesDir()`** (line 77)\nCreate `~/dev-notes/` if it doesn't exist. This runs every time — it's cheap (a single syscall that no-ops if the dir exists) and means `save_note` always works, even on a fresh machine.\n\n**Step 2: `const slug = slugify(title)`** (line 79)\nConvert the title to a filename-safe slug. Example: `\"Project Ideas\"` → `\"project-ideas\"`\n\n**Step 3: `const filePath = path.join(NOTES_DIR, \\`${slug}.md\\`)`** (line 80)\nBuild the full absolute path. The template literal appends `.md`, so the slug `\"project-ideas\"` becomes `\"project-ideas.md\"`. Then `path.join` combines it with `NOTES_DIR` to get something like `C:\\Users\\you\\dev-notes\\project-ideas.md`.\n\n**Step 4: `await fs.writeFile(filePath, content, \"utf-8\")`** (line 83)\n- If the file doesn't exist → creates it\n- If the file already exists → **overwrites it entirely** (no merge, no append)\n- `\"utf-8\"` ensures the text is encoded correctly for any language\n\n**The return value** (lines 85-92) follows MCP's required response format: `{ content: [{ type: \"text\", text: \"...\" }] }`. Claude reads this text to confirm the operation succeeded and to report the file path back to the user."
+    },
+    {
+      "file": "index.js",
+      "line": 100,
+      "title": "11. Registering list_notes — No Parameters",
+      "description": "The `list_notes` tool takes no inputs, so its parameter schema is just an empty object `{}`.\n\nThe handler reads the directory, filters for `.md` files, then uses `fs.stat()` on each file to get its last-modified timestamp (`mtime`). It formats everything into a human-readable list and returns it."
+    },
+    {
+      "file": "index.js",
+      "line": 121,
+      "title": "12. list_notes — Parallel File Stats",
+      "description": "`Promise.all()` with `.map()` runs all the `fs.stat()` calls **in parallel** rather than one at a time. This is faster when there are many notes.\n\nFor each file, it:\n1. Gets the file stats (size, dates, etc.)\n2. Strips the `.md` extension to recover the title slug\n3. Formats the modified date as an ISO string\n4. Returns a bullet point like `- project-ideas (modified: 2026-02-15T...)`"
+    },
+    {
+      "file": "index.js",
+      "line": 145,
+      "title": "13. Registering read_note — Error Handling",
+      "description": "`read_note` uses the same slugify logic as `save_note` to find the right file.\n\nThe key design detail is the **error handling** (line 162-176): if the file doesn't exist, Node throws an error with `code: 'ENOENT'`. Instead of crashing, the handler catches this and returns `{ isError: true, ... }` — a structured MCP error response that tells Claude the tool failed gracefully.\n\nAny other unexpected error is re-thrown so it doesn't get silently swallowed."
+    },
+    {
+      "file": "index.js",
+      "line": 187,
+      "title": "14. Connecting the Stdio Transport",
+      "description": "This is where everything comes together:\n\n1. **Create a StdioServerTransport** — This hooks into the process's stdin and stdout streams\n2. **server.connect(transport)** — Wires the server to the transport and starts listening for JSON-RPC messages\n\nFrom this point on, Claude Code can send requests (like \"call the save_note tool\") over stdin, and the server sends responses back over stdout.\n\nNote: `console.error` is used for logging (line 189) because **stdout is reserved for the MCP protocol**. Any `console.log` would corrupt the message stream."
+    },
+    {
+      "file": "index.js",
+      "line": 192,
+      "title": "15. Top-Level Error Handling",
+      "description": "The `main()` function is async, so we call it and attach a `.catch()` handler.\n\nIf anything goes wrong during startup (e.g., the SDK fails to initialize), the error is logged to stderr and the process exits with code 1. This ensures the server fails loudly rather than hanging silently.\n\n🎉 **That's the complete server!** The flow is:\n\n**Imports → Config → Helpers → Create server → Register tools → Connect transport → Listen**"
+    }
+  ]
+}
